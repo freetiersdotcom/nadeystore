@@ -68,9 +68,11 @@ const metadata = {
         </div>
       </div>
 
-      <button
+      <a
         id="download-link"
-        type="button"
+        href="#"
+        data-astro-reload
+        rel="noopener"
         class="btn-primary w-full py-3 text-sm rounded-xl font-semibold inline-flex items-center justify-center gap-2 mb-3"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -80,11 +82,21 @@ const metadata = {
             d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
         </svg>
         <span data-i18n="downloadBtn">Télécharger le fichier</span>
-      </button>
+      </a>
 
       <p class="text-xs text-muted text-center" data-i18n="hint">
         Si le téléchargement ne démarre pas, copiez le lien et ouvrez-le dans un nouvel onglet.
       </p>
+      <div class="mt-3 flex items-center gap-2">
+        <input
+          id="download-url"
+          type="text"
+          readonly
+          class="flex-1 min-w-0 text-xs px-3 py-2 rounded-lg border border-gray-200 dark:border-slate-700 bg-transparent"
+          aria-label="Download link"
+        />
+        <button id="copy-link" type="button" class="btn px-3 py-2 text-xs rounded-lg shrink-0" data-i18n="copyBtn">Copy link</button>
+      </div>
     </div>
 
     <!-- Expired -->
@@ -157,6 +169,8 @@ const metadata = {
       expiresAt: (date: string) => `Expire le ${date}`,
       downloading: 'Téléchargement en cours...',
       downloaded: '✓ Téléchargé',
+      copyBtn: 'Copier le lien',
+      copied: '✓ Copié',
     },
     en: {
       loading: 'Loading...',
@@ -173,6 +187,8 @@ const metadata = {
       expiresAt: (date: string) => `Expires ${date}`,
       downloading: 'Downloading...',
       downloaded: '✓ Downloaded',
+      copyBtn: 'Copy link',
+      copied: '✓ Copied',
     },
   };
 
@@ -249,52 +265,45 @@ const metadata = {
         t.expiresAt(new Date(data.expires_at).toLocaleDateString(locale === 'fr' ? 'fr-FR' : 'en-GB'))
       );
 
-      // Wire up download button — blob fetch pattern to prevent double requests
-      // and to avoid Astrowind ClientRouter intercepting the navigation.
-      const btn = document.getElementById('download-link') as HTMLButtonElement;
-      const downloadUrl = data.download_url;
-      const filename = data.sku;
-      let downloading = false;
+      // The button is a real link to the file: the server answers with "Content-Disposition: attachment", so the browser
+      // saves the file and the page stays open. (A background fetch of the file is blocked across origins, and a link
+      // can also be copied: it is shown below the button.)
+      const btn = document.getElementById('download-link') as HTMLAnchorElement;
+      btn.href = data.download_url;
+      const urlField = document.getElementById('download-url') as HTMLInputElement;
+      urlField.value = data.download_url;
+      urlField.addEventListener('focus', () => urlField.select());
+      const copyBtn = document.getElementById('copy-link') as HTMLButtonElement;
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(data.download_url);
+        } catch {
+          urlField.select();
+          document.execCommand('copy');
+        }
+        const previous = copyBtn.textContent;
+        copyBtn.textContent = t.copied;
+        setTimeout(() => (copyBtn.textContent = previous), 2500);
+      });
 
-      btn.addEventListener('click', async () => {
-        if (downloading) return; // guard against double-click
-        downloading = true;
-
+      let busy = false;
+      btn.addEventListener('click', (ev) => {
+        if (busy) {
+          ev.preventDefault(); // guard against a double click: each start uses one of the allowed downloads
+          return;
+        }
+        busy = true;
         const span = btn.querySelector('span')!;
         const originalText = span.textContent;
         span.textContent = t.downloading;
-        btn.disabled = true;
-
-        try {
-          const res = await fetch(downloadUrl);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-          const blob = await res.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = blobUrl;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
-
-          // Update remaining count display optimistically
-          writeDynamic('downloads-remaining', t.downloadsLeft(Math.max(0, data.downloads_remaining - 1)));
-
+        writeDynamic('downloads-remaining', t.downloadsLeft(Math.max(0, data.downloads_remaining - 1)));
+        setTimeout(() => {
           span.textContent = t.downloaded;
-          // Re-enable after a delay so they can download again if needed
           setTimeout(() => {
             span.textContent = originalText;
-            btn.disabled = false;
-            downloading = false;
-          }, 3000);
-        } catch (err) {
-          console.error('Download fetch error:', err);
-          span.textContent = originalText;
-          btn.disabled = false;
-          downloading = false;
-        }
+            busy = false;
+          }, 2500);
+        }, 1500);
       });
 
       show('download-state');
